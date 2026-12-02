@@ -1,14 +1,17 @@
 #!/usr/bin/env pybricks-micropython
 from pybricks.hubs import EV3Brick
-from pybricks.ev3devices import Motor, ColorSensor, GyroSensor
+from pybricks.ev3devices import Motor, ColorSensor, GyroSensor, UltrasonicSensor
 from pybricks.parameters import Button, Color, Port
 from pybricks.tools import wait
 
 ev3 = EV3Brick()
-colors_sensor = ColorSensor(Port.S1)
 motor_left = Motor(Port.A)
 motor_right = Motor(Port.D)
+motor_us = Motor(Port.B)
+
+colors_sensor = ColorSensor(Port.S1)
 gyro_sensor = GyroSensor(Port.S2)
+us_sensor = UltrasonicSensor(Port.S4)
 
 
 class EnterButtonException(Exception):
@@ -19,6 +22,8 @@ class EnterButtonException(Exception):
 
 def exception_on_enter_button() -> bool:
     if Button.CENTER in ev3.buttons.pressed():
+        motor_left.stop()
+        motor_right.stop()
         raise EnterButtonException()
     return False
 
