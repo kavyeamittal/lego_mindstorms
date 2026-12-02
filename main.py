@@ -94,15 +94,24 @@ def drive_straight_distance(speed: int | float, distance: int | float, abort_fun
     return drive_straight(speed, abort_func + [cond_distance]) or cond_distance()
 
 
-def turn(speed: int | float, angle: int, abort_func: list[callable]) -> bool:
+def turn_rel(speed: int | float, angle: int, abort_func: list[callable], decel: bool = True) -> bool:
     """
-    Turns the robot by a specified angle at a given speed.
+    Turns the robot by a relative angle at a given speed.
     returns True if the turn was completed, False if aborted
     """
+    target_angle = gyro_sensor.angle() + angle
+    return turn_abs(speed, target_angle, abort_func, decel)
+
+
+def turn_abs(speed: int | float, target_angle: int, abort_func: list[callable], decel: bool = True) -> bool:
+    """
+    Turns the robot to an absolute angle at a given speed.
+    returns True if the turn was completed, False if aborted
+    """
+    DECEL_THRESH = 15
+
     abort_func.append(exception_on_enter_button)
-    initial_angle = gyro_sensor.angle()
-    target_angle = initial_angle + angle
-    direction = 1 if angle > 0 else -1
+    direction = 1 if target_angle >= gyro_sensor.angle() else -1
 
     while not any(func() for func in abort_func):
         current_angle = gyro_sensor.angle()
@@ -111,41 +120,10 @@ def turn(speed: int | float, angle: int, abort_func: list[callable]) -> bool:
             motor_right.stop()
             return True  # Turn completed
 
-        motor_left.run(speed * direction)
-        motor_right.run(-speed * direction)
+        decel_factor = 0.4 if decel and abs(target_angle - current_angle) < DECEL_THRESH else 1.0
 
-    motor_left.stop()
-    motor_right.stop()
-    return False  # Turn aborted
-
-
-# TODO: def turn_abs
-
-
-def turn_adv(speed: int | float, angle: int, ratio: float, abort_func: list[callable]) -> bool:
-    """
-    Turns the robot by a specified angle at a given speed and ratio.
-    param ratio: 0 turn backwards, 1 turn forwards, 0.5 turn in place
-    returns True if the turn was completed, False if aborted
-    """
-    abort_func.append(exception_on_enter_button)
-    initial_angle = gyro_sensor.angle()
-    target_angle = initial_angle + angle
-    direction = 1 if angle > 0 else -1
-
-    while not any(func() for func in abort_func):
-        current_angle = gyro_sensor.angle()
-        if (direction > 0 and current_angle >= target_angle) or (direction < 0 and current_angle <= target_angle):
-            motor_left.stop()
-            motor_right.stop()
-            return True  # Turn completed
-
-        if direction < 0:  # turning left
-            motor_left.run(-speed * (1 - ratio))
-            motor_right.run(speed * ratio)
-        else:  # turning right
-            motor_left.run(speed * ratio)
-            motor_right.run(-speed * (1 - ratio))
+        motor_left.run(speed * direction * decel_factor)
+        motor_right.run(-speed * direction * decel_factor)
 
     motor_left.stop()
     motor_right.stop()
@@ -177,44 +155,56 @@ class LineFollow(Section):
     def run(self):
         super().run()
 
-        SPEED = 300
-        SPEED_TURN = 300
+        STEP_DELAY = 150  # ms delay between steps
 
-        ANGLE_PEAK = 15
+        SPEED = 400
+        SPEED_TURN = 300
+        SPEED_ADJUST = 150
+
+        ANGLE_PEAK = 25
         ANGLE_ADJUST = 3
-        ANGLE_FULL = 90
+        ANGLE_FULL = 100
+
+        DRIFT = 3  # ° drift correction
 
         last_turn = 1  # 1 right, -1 left
 
         while True:
+            wait(STEP_DELAY)
             drive_forward(SPEED, [LineFollow.cond_lost_line])  # returns when line lost
-            drive_forward_distance(SPEED, 50, [])  # drive a bit forward to avoid getting stuck on the line
+            drive_forward_distance(SPEED, 40, [])  # drive a bit forward to avoid getting stuck on the line
+
+            center = gyro_sensor.angle()
 
             # peak first
-            if not turn(SPEED_TURN, ANGLE_PEAK * last_turn, [LineFollow.cond_found_line]):
-                turn(SPEED_TURN, ANGLE_ADJUST * last_turn, [LineFollow.cond_on_line])
+            if not turn_abs(SPEED_TURN, center + ANGLE_PEAK * last_turn, [LineFollow.cond_found_line]):
+                # turn_rel(SPEED_ADJUST, ANGLE_ADJUST * last_turn, [LineFollow.cond_on_line])
                 last_turn = 1
                 continue
-            if not turn(SPEED_TURN, -ANGLE_PEAK * last_turn, [LineFollow.cond_found_line]):
+            if not turn_abs(SPEED_TURN, center, [LineFollow.cond_found_line]):
                 continue
+
+            # wait(STEP_DELAY)
 
             # full other way
-            if not turn(SPEED_TURN, -ANGLE_FULL * last_turn, [LineFollow.cond_found_line]):
-                turn(SPEED_TURN, -ANGLE_ADJUST * last_turn, [LineFollow.cond_on_line])
+            if not turn_abs(SPEED_TURN, center - ANGLE_FULL * last_turn, [LineFollow.cond_found_line]):
+                # turn_rel(SPEED_ADJUST, -ANGLE_ADJUST * last_turn, [LineFollow.cond_on_line])
                 last_turn = -1
                 continue
+            if not turn_abs(SPEED_TURN, center, [LineFollow.cond_found_line]):
+                continue
+
+            # wait(STEP_DELAY)
 
             # full back
-            if not turn(SPEED_TURN, 180 * last_turn, [LineFollow.cond_found_line]):
-                turn(SPEED_TURN, ANGLE_ADJUST * last_turn, [LineFollow.cond_on_line])
+            if not turn_abs(SPEED_TURN, center + ANGLE_FULL * last_turn, [LineFollow.cond_found_line]):
+                # turn_rel(SPEED_ADJUST, ANGLE_ADJUST * last_turn, [LineFollow.cond_on_line])
                 last_turn = 1
                 continue
-
-            # center
-            if not turn(SPEED_TURN, -ANGLE_FULL * last_turn, [LineFollow.cond_found_line]):
-                turn(SPEED_TURN, -ANGLE_ADJUST * last_turn, [LineFollow.cond_on_line])
+            if not turn_abs(SPEED_TURN, center + DRIFT, [LineFollow.cond_found_line]):
                 continue
 
+            wait(STEP_DELAY)
             drive_forward_distance(SPEED, 360, [LineFollow.cond_found_line])
 
     @staticmethod
