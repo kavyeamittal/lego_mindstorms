@@ -1,10 +1,9 @@
 #!/usr/bin/env pybricks-micropython
 from pybricks.hubs import EV3Brick
+from pybricks.ev3devices import Motor, ColorSensor, GyroSensor
 from pybricks.parameters import Button, Color, Port
 from pybricks.tools import wait
-from pybricks.ev3devices import Motor, ColorSensor, GyroSensor
 
-# Initialize the EV3 Brick
 ev3 = EV3Brick()
 colors_sensor = ColorSensor(Port.S1)
 motor_left = Motor(Port.A)
@@ -12,143 +11,276 @@ motor_right = Motor(Port.D)
 gyro_sensor = GyroSensor(Port.S2)
 
 
-# 1. Custom Enum Implementation
-# Since MicroPython does not support the standard Enum type, we use a class with constant attributes.
-class ParcoursAbschnitt:
-    PROGRAMM_ANGEHALTEN = 0
-    HAUPTMENU = 1
-    LINIENFOLGEN = 2
-    FARBFELDSUCHE = 3
-    ZYLINDER = 4
-    BRUECKE = 5
+class EnterButtonException(Exception):
+    """Raised when Enter button pressed."""
+
+    pass
 
 
-def run_hauptmenu():
+def exception_on_enter_button() -> bool:
+    if Button.CENTER in ev3.buttons.pressed():
+        raise EnterButtonException()
+    return False
+
+
+def drive_forward(speed: int | float, abort_func: list[callable]) -> bool:
     """
-    Displays the menu to manually select the entry point for the course.
+    Drives forward at a given speed until an abort function returns True.
+    returns True if the drive was completed, False if aborted (always False)
     """
+    abort_func.append(exception_on_enter_button)
+
+    while not any(func() for func in abort_func):
+        motor_left.run(speed)
+        motor_right.run(speed)
+
+    motor_left.stop()
+    motor_right.stop()
+    return False  # Aborted
+
+
+def drive_forward_distance(speed: int | float, distance: int | float, abort_func: list[callable]) -> bool:
+    """
+    Drives forward at a given speed for a specified distance (in degrees of wheel rotation).
+    returns True if the drive was completed, False if aborted
+    """
+    start_angle_left = motor_left.angle()
+    start_angle_right = motor_right.angle()
+
+    def cond_distance() -> bool:
+        distance_traveled = (motor_left.angle() - start_angle_left + motor_right.angle() - start_angle_right) / 2
+        return abs(distance_traveled) >= abs(distance)
+
+    return drive_forward(speed, abort_func + [cond_distance]) or cond_distance()
+
+
+def drive_straight(speed: int | float, abort_func: list[callable]) -> bool:
+    """
+    Drives straight at a given speed, using the gyro sensor to correct for drift.
+    returns True if the drive was completed, False if aborted (always False)
+    """
+    FACTOR = 2.0  # Adjust this value to fine-tune the correction factor
+    abort_func.append(exception_on_enter_button)
+    initial_angle = gyro_sensor.angle()
+
+    while not any(func() for func in abort_func):
+        correction = (gyro_sensor.angle() - initial_angle) * FACTOR
+        motor_left.run(speed - correction)
+        motor_right.run(speed + correction)
+
+    motor_left.stop()
+    motor_right.stop()
+    return False  # Aborted
+
+
+def drive_straight_distance(speed: int | float, distance: int | float, abort_func: list[callable]) -> bool:
+    """
+    Drives straight at a given speed for a specified distance (in degrees of wheel rotation),
+    using the gyro sensor to correct for drift.
+    returns True if the drive was completed, False if aborted
+    """
+    start_angle_left = motor_left.angle()
+    start_angle_right = motor_right.angle()
+
+    def cond_distance() -> bool:
+        distance_traveled = (motor_left.angle() - start_angle_left + motor_right.angle() - start_angle_right) / 2
+        return abs(distance_traveled) >= abs(distance)
+
+    return drive_straight(speed, abort_func + [cond_distance]) or cond_distance()
+
+
+def turn(speed: int | float, angle: int, abort_func: list[callable]) -> bool:
+    """
+    Turns the robot by a specified angle at a given speed.
+    returns True if the turn was completed, False if aborted
+    """
+    abort_func.append(exception_on_enter_button)
+    initial_angle = gyro_sensor.angle()
+    target_angle = initial_angle + angle
+    direction = 1 if angle > 0 else -1
+
+    while not any(func() for func in abort_func):
+        current_angle = gyro_sensor.angle()
+        if (direction > 0 and current_angle >= target_angle) or (direction < 0 and current_angle <= target_angle):
+            motor_left.stop()
+            motor_right.stop()
+            return True  # Turn completed
+
+        motor_left.run(speed * direction)
+        motor_right.run(-speed * direction)
+
+    motor_left.stop()
+    motor_right.stop()
+    return False  # Turn aborted
+
+
+# TODO: def turn_abs
+
+
+def turn_adv(speed: int | float, angle: int, ratio: float, abort_func: list[callable]) -> bool:
+    """
+    Turns the robot by a specified angle at a given speed and ratio.
+    param ratio: 0 turn backwards, 1 turn forwards, 0.5 turn in place
+    returns True if the turn was completed, False if aborted
+    """
+    abort_func.append(exception_on_enter_button)
+    initial_angle = gyro_sensor.angle()
+    target_angle = initial_angle + angle
+    direction = 1 if angle > 0 else -1
+
+    while not any(func() for func in abort_func):
+        current_angle = gyro_sensor.angle()
+        if (direction > 0 and current_angle >= target_angle) or (direction < 0 and current_angle <= target_angle):
+            motor_left.stop()
+            motor_right.stop()
+            return True  # Turn completed
+
+        if direction < 0:  # turning left
+            motor_left.run(-speed * (1 - ratio))
+            motor_right.run(speed * ratio)
+        else:  # turning right
+            motor_left.run(speed * ratio)
+            motor_right.run(-speed * (1 - ratio))
+
+    motor_left.stop()
+    motor_right.stop()
+    return False  # Turn aborted
+
+
+class Section:
+    def run(self):
+        ev3.screen.clear()
+        ev3.screen.print(self.__class__.__name__)
+
+    def __str__(self):
+        return self.__class__.__name__
+
+
+class Test(Section):
+    def run(self):
+        super().run()
+
+        wait(500)
+        raise EnterButtonException()
+
+
+class LineFollow(Section):
+    THRESH_LINE_LOST = 30  # 30
+    THRESH_LINE = 50  # 60  # Threshold for line detection
+    THRESH_ON_LINE = 66  # 74  # Threshold for being on the line
+
+    def run(self):
+        super().run()
+
+        SPEED = 300
+        SPEED_TURN = 300
+
+        ANGLE_PEAK = 15
+        ANGLE_ADJUST = 3
+        ANGLE_FULL = 90
+
+        last_turn = 1  # 1 right, -1 left
+
+        while True:
+            drive_forward(SPEED, [LineFollow.cond_lost_line])  # returns when line lost
+            drive_forward_distance(SPEED, 50, [])  # drive a bit forward to avoid getting stuck on the line
+
+            # peak first
+            if not turn(SPEED_TURN, ANGLE_PEAK * last_turn, [LineFollow.cond_found_line]):
+                turn(SPEED_TURN, ANGLE_ADJUST * last_turn, [LineFollow.cond_on_line])
+                last_turn = 1
+                continue
+            if not turn(SPEED_TURN, -ANGLE_PEAK * last_turn, [LineFollow.cond_found_line]):
+                continue
+
+            # full other way
+            if not turn(SPEED_TURN, -ANGLE_FULL * last_turn, [LineFollow.cond_found_line]):
+                turn(SPEED_TURN, -ANGLE_ADJUST * last_turn, [LineFollow.cond_on_line])
+                last_turn = -1
+                continue
+
+            # full back
+            if not turn(SPEED_TURN, 180 * last_turn, [LineFollow.cond_found_line]):
+                turn(SPEED_TURN, ANGLE_ADJUST * last_turn, [LineFollow.cond_on_line])
+                last_turn = 1
+                continue
+
+            # center
+            if not turn(SPEED_TURN, -ANGLE_FULL * last_turn, [LineFollow.cond_found_line]):
+                turn(SPEED_TURN, -ANGLE_ADJUST * last_turn, [LineFollow.cond_on_line])
+                continue
+
+            drive_forward_distance(SPEED, 360, [LineFollow.cond_found_line])
+
+    @staticmethod
+    def cond_lost_line() -> bool:
+        return colors_sensor.reflection() <= LineFollow.THRESH_LINE_LOST
+
+    @staticmethod
+    def cond_found_line() -> bool:
+        return colors_sensor.reflection() > LineFollow.THRESH_LINE
+
+    @staticmethod
+    def cond_on_line() -> bool:
+        return colors_sensor.reflection() >= LineFollow.THRESH_ON_LINE
+
+
+class MoveCan(Section):
+    def run(self):
+        super().run()
+
+        wait(1000)  # TODO
+
+
+class Bridge(Section):
+    def run(self):
+        super().run()
+
+        wait(1000)  # TODO
+
+
+class FindColors(Section):
+    def run(self):
+        super().run()
+
+        wait(1000)  # TODO
+
+
+def print_menu(items: list[str], selected: int):
     ev3.screen.clear()
-    ev3.screen.print("HAUPTMENUE")
-    ev3.screen.print("UP: Linienfolgen")
-    ev3.screen.print("DOWN: Farbfeld")
-    ev3.screen.print("ENTER: Beenden")
-
-    while True:
-        pressed = ev3.buttons.pressed()
-
-        # Pressing Enter in the main menu stops the program (Programm angehalten).
-        if Button.CENTER in pressed:
-            return ParcoursAbschnitt.PROGRAMM_ANGEHALTEN
-
-        # Selecting routines via menu[cite: 3].
-        elif Button.UP in pressed:
-            run_linienfolgen()
-        elif Button.DOWN in pressed:
-            return ParcoursAbschnitt.FARBFELDSUCHE
-
-        wait(100)
+    for i, item in enumerate(items):
+        if i == selected:
+            ev3.screen.print("> " + str(item))
+        else:
+            ev3.screen.print("  " + str(item))
+    wait(200)
 
 
-def run_linienfolgen():
-    """
-    Routine for line following[cite: 2].
-    """
-    ev3.screen.clear()
-    # Output the current section to the screen for testing purposes[cite: 3].
-    ev3.screen.print("STATE: Linienfolgen")
-    ev3.screen.print("Warte auf Band...")
-
-    start_gyro_angle = gyro_sensor.angle()
-
-    while True:
-        pressed = ev3.buttons.pressed()
-
-        # Exit the routine and return to the main menu via button press[cite: 3].
-        if Button.LEFT in pressed or Button.RIGHT in pressed:  # Assuming Left/Right act as 'Menu buttons'
-            return ParcoursAbschnitt.HAUPTMENU
-
-        red, green, blue = colors_sensor.rgb()
-        reflection = colors_sensor.reflection()
-
-        while reflection > 60:  # Assuming a threshold for detecting the line
-            ev3.screen.print("Line detected!" + str(reflection))
-            motor_left.run(100)  # Run left motor at 100 deg/s
-            motor_right.run(100)  # Run right motor at 100 deg/s
-            reflection = colors_sensor.reflection()
-            start_gyro_angle = gyro_sensor.angle()
-
-        while reflection <= 60:
-            ev3.screen.print("Line lost!" + str(reflection))
-            motor_left.run(-50)
-            motor_right.run(50)
-            reflection = colors_sensor.reflection()
-            gyro_angle = gyro_sensor.angle()
-
-            if gyro_angle < start_gyro_angle - 10:
-                while gyro_angle < start_gyro_angle + 10 and reflection <= 70:
-                    motor_left.run(50)
-                    motor_right.run(-50)
-                    reflection = colors_sensor.reflection()
-                    gyro_angle = gyro_sensor.angle()
-                
-            if gyro_angle < start_gyro_angle - 10 and reflection <= 70:
-                while reflection <= 70 and gyro_sensor.angle() < start_gyro_angle + 90:
-                    motor_left.run(0)
-                    motor_right.run(-50)
-                    reflection = colors_sensor.reflection()
-
-                motor_left.run(0)
-                motor_right.run(0)
-                if gyro_sensor.angle() > start_gyro_angle + 90:
-                    while gyro_sensor.angle() > start_gyro_angle:
-                        motor_left.run(-50)
-                        motor_right.run(0)
-
-        wait(100)
-
-
-def run_farbfeldsuche():
-    """
-    Routine for color field search[cite: 2].
-    """
-    ev3.screen.clear()
-    ev3.screen.print("STATE: Farbfeld")
-
-    while True:
-        pressed = ev3.buttons.pressed()
-
-        # Cancel execution and return to main menu.
-        if Button.LEFT in pressed or Button.RIGHT in pressed:
-            return ParcoursAbschnitt.HAUPTMENU
-
-        wait(100)
-
-
-# 2. Main Framework Loop
 def main():
-    # A variable holds the current section of the course[cite: 3].
-    current_state = ParcoursAbschnitt.LINIENFOLGEN
+    sections = [Test(), LineFollow(), MoveCan(), Bridge(), FindColors()]
+    selected = 1
 
-    # The framework runs in a while loop that can be manually terminated[cite: 3].
-    while current_state != ParcoursAbschnitt.PROGRAMM_ANGEHALTEN:
+    while True:
+        print_menu(sections, selected)
 
-        if current_state == ParcoursAbschnitt.HAUPTMENU:
-            current_state = run_hauptmenu()
+        while True:
+            pressed_buttons = ev3.buttons.pressed()
+            if Button.UP in pressed_buttons:
+                selected = max(0, selected - 1)
+                print_menu(sections, selected)
+            elif Button.DOWN in pressed_buttons:
+                selected = min(len(sections) - 1, selected + 1)
+                print_menu(sections, selected)
+            elif Button.CENTER in pressed_buttons:
+                break
 
-        elif current_state == ParcoursAbschnitt.LINIENFOLGEN:
-            current_state = run_linienfolgen()
+        wait(300)
 
-        elif current_state == ParcoursAbschnitt.FARBFELDSUCHE:
-            current_state = run_farbfeldsuche()
-
-        # A new section can be easily integrated here by adding an elif block[cite: 2].
-        elif current_state == ParcoursAbschnitt.ZYLINDER:
-            pass
-
-        wait(50)
-
-    ev3.screen.clear()
-    ev3.screen.print("Programm beendet.")
+        for i in range(selected, len(sections)):
+            try:
+                sections[i].run()
+            except EnterButtonException:
+                break
 
 
 if __name__ == "__main__":
